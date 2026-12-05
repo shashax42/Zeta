@@ -2,12 +2,22 @@
 // 흐름: 채팅 영역 찾기 → 새 메시지 읽기 → 떡밥·설정 후보 감지 → 유저가 확정
 //       → 🟡 잠든 떡밥 / 🔴 설정 충돌 의심 표시 → "꺼내기"로 입력창에 문장 넣기 → 📋 운영 리포트
 (function () {
+  // 실제 제타 채팅방은 메시지와 입력창을 frame.pingpong.ai 프레임(iframe) 안에 그린다.
+  // 그래서 (a) 제타 최상위 페이지 와 (b) 제타 안에 들어 있는 그 채팅 프레임, 두 곳에서만 동작한다.
+  const ZETA_ORIGIN = "https://zeta-ai.io";
+  const CHAT_ORIGIN = "https://frame.pingpong.ai";
+  const IN_CHAT_FRAME = location.origin === CHAT_ORIGIN;
+  if (IN_CHAT_FRAME && ![...(location.ancestorOrigins || [])].includes(ZETA_ORIGIN)) return; // 다른 사이트에 붙은 프레임은 무시
+  if (!IN_CHAT_FRAME && window !== window.top) return;
+  const chatFrame = () => (IN_CHAT_FRAME ? null : document.querySelector(`iframe[src^="${CHAT_ORIGIN}/"]`));
+
   const { detector, store, report } = window.Ddeokbap;
   const SLEEP_AFTER = 20; // 이 턴 수 동안 다시 언급되지 않으면 "잠든 떡밥"
   const ROOT_ID = "ddeokbap-root";
 
   let state = null;
-  let room = location.pathname;
+  // 방(저장 단위) = 제타 주소의 경로. 채팅 프레임 주소에는 방 정보가 없어서, 최상위 페이지가 알려 줄 때까지 기다린다.
+  let room = IN_CHAT_FRAME ? null : location.pathname;
   let teach = null;
   let teaching = false;
   let open = false;
@@ -72,6 +82,7 @@
 
   async function scan() {
     if (!state) return;
+    if (chatFrame()) return render(); // 채팅이 프레임 안에 있으면 프레임 쪽이 읽는다
     const box = findChat();
     if (!box) return render();
     const rows = [...box.children].filter((r) => !r.closest("#" + ROOT_ID));
@@ -113,7 +124,7 @@
     });
 
     render();
-    if (changed) await store.save(state);
+    if (changed) await store.save(room, state);
   }
 
   // 같은 사람이 나중에 한 말만 본다. (내가 "길고양이 봤어"라고 한 건 캐릭터 설정과 무관)
@@ -198,6 +209,7 @@
 
   function render() {
     if (!shadow || !state) return;
+    if (chatFrame()) { shadow.querySelector(".wrap").innerHTML = ""; return; } // 🎣 버튼은 채팅 프레임 안에만 하나
     const live = state.hooks.filter((h) => !h.done);
     const sleeping = live.filter((h) => state.turn - h.last >= SLEEP_AFTER);
     const done = state.hooks.filter((h) => h.done);
@@ -307,7 +319,7 @@
         state.conflicts = state.conflicts.filter((x) => x.factId !== f.id);
       }
     }
-    await store.save(state);
+    await store.save(room, state);
     render();
   }
 
@@ -341,7 +353,8 @@
 
   // ---------- 6. 시작 + 채팅방 이동 감지(SPA) ----------
   async function boot() {
-    state = await store.load();
+    if (!room) return; // 채팅 프레임: 방 주소를 아직 못 받음
+    state = await store.load(room);
     state.msgs = state.msgs || {};
     teach = await store.loadTeach();
     mount();
@@ -364,11 +377,29 @@
   })
     .observe(document.body, { childList: true, subtree: true, characterData: true });
 
+  // 최상위 페이지 → 채팅 프레임: "지금 방은 /ko/rooms/…" 라고 알려 준다. (프레임 주소는 새로고침마다 바뀜)
+  function tellFrameRoom() {
+    const f = chatFrame();
+    if (f && f.contentWindow) f.contentWindow.postMessage({ ddeokbap: "room", room: location.pathname }, CHAT_ORIGIN);
+  }
+  if (IN_CHAT_FRAME) {
+    window.addEventListener("message", (e) => {
+      if (e.origin !== ZETA_ORIGIN || !e.data || e.data.ddeokbap !== "room" || e.data.room === room) return;
+      room = e.data.room;
+      state = null;
+      boot();
+    });
+  }
+
   setInterval(async () => {
-    if (location.pathname !== room) { room = location.pathname; state = null; return boot(); }
+    if (!IN_CHAT_FRAME) {
+      tellFrameRoom();
+      if (location.pathname !== room) { room = location.pathname; state = null; return boot(); }
+    }
     // 안전망: 화면 변화 감지를 놓쳐도 2초에 한 번은 다시 읽는다 (바뀐 메시지가 없으면 하는 일 없음)
     if (++tick % 2 === 0) safeScan();
   }, 1000);
 
   boot();
+  tellFrameRoom();
 })();

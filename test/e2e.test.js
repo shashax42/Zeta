@@ -12,6 +12,8 @@ const check = (name, ok, got) => { console.log(`${ok ? '✔' : '✘'} ${name}${o
     headless: false, executablePath: process.env.CHROME_PATH || undefined,
     args: ['--headless=new', `--disable-extensions-except=${ext}`, `--load-extension=${ext}`], viewport: { width: 1100, height: 900 }, deviceScaleFactor: 2 });
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://zeta-ai.io' });
+  // 실제 제타 채팅방(/rooms/…)은 메시지와 입력창을 frame.pingpong.ai 프레임 안에 그린다. 프레임 주소의 run= 은 새로고침마다 바뀐다.
+  const roomShell = () => `<!doctype html><meta charset="utf-8"><body style="margin:0;background:#000"><main><iframe style="width:520px;height:880px;border:0" src="https://frame.pingpong.ai/v1/index.html#run=${Math.random().toString(16).slice(2)}&host=https%3A%2F%2Fzeta-ai.io"></iframe></main></body>`;
   await ctx.route('https://zeta-ai.io/**', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: html }));
   const p = ctx.pages()[0] || await ctx.newPage(); await p.bringToFront();
   p.on('console', m => { if (m.type() === 'error') console.log('console error:', m.text()); });
@@ -139,7 +141,37 @@ const check = (name, ok, got) => { console.log(`${ok ? '✔' : '✘'} ${name}${o
   await sh('button[data-act="report"]').click(); await p.waitForTimeout(300);
   const rep2 = await sh('.report pre').textContent();
   check('회수 완료 후 리포트: 오늘 회수 1, 회수율 50%', rep2.includes('✅ 오늘 회수한 떡밥: 1') && rep2.includes('50% (1/2)'), rep2);
+
   await ctx.close();
+
+  // ===================== 실제 제타 구조: 채팅이 다른 도메인 프레임 안에 있음 =====================
+  // Playwright는 deviceScaleFactor 2 에서 다른 도메인 프레임 안 요소의 클릭 좌표를 못 잡아서, 이 부분만 배율 1 로 따로 띄운다.
+  const ctx2 = await chromium.launchPersistentContext(path.join(os.tmpdir(), 'ddk-profile-frame-' + Date.now()), {
+    headless: false, executablePath: process.env.CHROME_PATH || undefined,
+    args: ['--headless=new', `--disable-extensions-except=${ext}`, `--load-extension=${ext}`], viewport: { width: 1100, height: 900 } });
+  await ctx2.route('https://zeta-ai.io/**', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: roomShell() }));
+  await ctx2.route('https://frame.pingpong.ai/**', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: html }));
+  const q = ctx2.pages()[0] || await ctx2.newPage();
+  await q.goto('https://zeta-ai.io/ko/rooms/frame-room');
+  await q.waitForTimeout(2500);
+  const fr = q.frameLocator('iframe');
+  const fsh = sel => fr.locator('#ddeokbap-root').locator(sel);
+  check('[프레임] 최상위 페이지의 🎣는 숨김', (await q.locator('#ddeokbap-root').locator('button.fab').count()) === 0);
+  check('[프레임] 채팅 프레임 안에 🎣', (await fsh('button.fab').count()) === 1);
+  for (let k = 0; k < 6; k++) await fr.locator('#next').click();
+  await q.waitForTimeout(1500);
+  await fsh('button.fab').click(); await q.waitForTimeout(300);
+  const fc = await fsh('.card.cand .q').allTextContents();
+  check('[프레임] 떡밥 후보 3개', fc.length === 3, fc);
+  check('[프레임] 턴 수 9턴째', (await fsh('header span').textContent()) === '9턴째', await fsh('header span').textContent());
+  await fsh('.card.cand button[data-act="confirm"]').last().click(); await q.waitForTimeout(300);
+  await q.screenshot({ path: path.join(ext, 'docs', 'shot-7-frame.png') });
+  // 새로고침하면 프레임 주소(run=)가 바뀌어도, 최상위 페이지가 알려 준 방 주소로 저장해 둔 떡밥이 남아야 한다
+  await q.reload(); await q.waitForTimeout(3000);
+  await fsh('button.fab').click(); await q.waitForTimeout(300);
+  const fh = await fsh('.card.hook .q').allTextContents();
+  check('[프레임] 새로고침 후 떡밥 1개 유지', fh.length === 1 && fh[0].includes('바다'), fh);
+  await ctx2.close();
   console.log(fails.length ? `\n✘ 실패 ${fails.length}개: ${fails.join(' / ')}` : '\n✔ e2e 전부 통과');
   process.exit(fails.length ? 1 : 0);
 })();
