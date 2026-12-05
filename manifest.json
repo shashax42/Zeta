@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "떡밥 회수기 for zeta",
+  "version": "0.1.0",
+  "description": "제타 대화 속 약속·비밀·복선을 찾아 두고, 오래 잠든 떡밥을 다시 꺼내게 도와주는 익스텐션",
+  "permissions": ["storage"],
+  "content_scripts": [
+    {
+      "matches": ["https://zeta-ai.io/*"],
+      "js": ["src/detector.js", "src/store.js", "src/content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    { "resources": ["src/panel.css"], "matches": ["https://zeta-ai.io/*"] }
+  ]
+}

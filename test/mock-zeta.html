@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>mock zeta chat</title>
+<style>
+body{margin:0;background:#0e0c13;color:#eee;font-family:"Noto Sans KR",sans-serif}
+main{max-width:520px;margin:0 auto;padding:20px 16px 120px}
+.x9f{display:flex;flex-direction:column;gap:12px}
+.x9f>div{display:flex}
+.x9f>div>p{margin:0;max-width:75%;padding:10px 13px;border-radius:14px;line-height:1.5;font-size:14px}
+.c>p{background:#25202f}
+.u{justify-content:flex-end}.u>p{background:#7c4dff}
+footer{position:fixed;left:0;right:0;bottom:0;background:#15121b;padding:12px}
+footer div{max-width:520px;margin:0 auto;display:flex;gap:8px}
+textarea{flex:1;height:40px;background:#221d2b;color:#fff;border:1px solid #333;border-radius:10px;padding:8px}
+</style></head>
+<body>
+<!-- 테스트용 목업: 실제 제타의 구조를 모르는 상태를 흉내 내려고 클래스 이름을 일부러 의미 없게 지었다 -->
+<main><div class="x9f" id="log"></div></main>
+<footer><div><textarea placeholder="메시지 입력"></textarea><button id="next">다음 대사</button></div></footer>
+<script>
+const script = [
+  ["c","왔어? 오늘은 좀 늦었네."],["u","미안 ㅠ 회사가 너무 바빴어"],
+  ["c","괜찮아. 다음에 바다 보러 가자. 너 요즘 너무 지쳐 보여."],["u","좋아!! 진짜 가는 거다"],
+  ["c","이건 비밀인데, 나 사실 고양이를 무서워해."],["u","헐 귀여워"],
+  ["c","아직은 말할 수 없어. 때가 되면 알려줄게."],["u","궁금하게 하네"],
+];
+const filler = ["그래서 오늘 점심은 뭐 먹었어?","ㅋㅋ 그건 좀 웃기다","응응 그래서?","나도 그 영화 좋아해","그 얘기 더 해 줘","오늘 하늘 예쁘더라","ㅇㅇ 맞아","피곤하면 일찍 자"];
+let i = 0;
+function add(who, text){ const row=document.createElement("div"); row.className=who; const p=document.createElement("p"); p.textContent=text; row.appendChild(p); document.getElementById("log").appendChild(row); }
+function next(){ const s = script[i] || [i%2?"u":"c", filler[i%filler.length]]; add(...s); i++; }
+document.getElementById("next").onclick = next;
+window.__addMany = (n) => { for (let k=0;k<n;k++) next(); };
+for (let k=0;k<3;k++) next();
+</script>
+<script src="../src/detector.js"></script><script src="../src/store.js"></script><script src="../src/content.js"></script>
+</body></html>
