@@ -4,7 +4,8 @@
   const keyOf = () => "ddeokbap:" + location.pathname;
 
   async function load() {
-    const empty = { turn: 0, msgs: {}, candidates: [], hooks: [] };
+    // facts: 확정 설정, fcands: 설정 후보, conflicts: 충돌 의심. 예전 버전으로 저장된 방도 빈 배열로 채워진다.
+    const empty = { turn: 0, msgs: {}, candidates: [], hooks: [], facts: [], fcands: [], conflicts: [] };
     if (hasChrome) {
       const r = await chrome.storage.local.get(keyOf());
       return Object.assign(empty, r[keyOf()] || {});

@@ -28,4 +28,16 @@ button.ghost { background: transparent; color: #b9afd6; border: 1px solid #3a335
 button.sm { padding: 3px 8px; font-size: 11px; }
 .banner { margin: 0 0 6px; padding: 8px 10px; border-radius: 10px; background: #3a2a12; color: #ffd79a; font-size: 12px; }
 .empty { font-size: 12px; color: #7f7899; padding: 6px 2px; }
+.fab i.red { background: #3a1216; }
+.legend { margin: 0 0 8px; font-size: 11px; color: #9b93b5; }
+.banner.red { background: #3a1216; color: #ffb3b8; }
+.card.fact { border-left: 3px solid #4ade80; }
+.card.fact.red { border-left-color: #ff5c6c; }
+.card.fcand { border: 1px dashed #4a4166; background: transparent; }
+.card.conflict { border: 1px solid #ff5c6c; background: #2a1418; }
+.card.conflict .meta { color: #ffb3b8; }
+.card .was { font-size: 12px; color: #a79fc4; margin-top: 2px; }
+.q b { color: #cbbcff; font-weight: 600; margin-right: 4px; }
+.report { margin: 0 0 8px; padding: 10px 11px; border-radius: 12px; background: #0f0c16; border: 1px solid #3a3352; }
+.report pre { margin: 0; white-space: pre-wrap; font: 12px/1.55 ui-monospace, "Cascadia Mono", Consolas, "Noto Sans KR", monospace; color: #e9e4ff; }
 .toast { position: fixed; left: 50%; top: 24px; transform: translateX(-50%); background: #fff; color: #17131f; padding: 9px 14px; border-radius: 10px; font-size: 13px; z-index: 2147483001; font-family: "Noto Sans KR", sans-serif; }

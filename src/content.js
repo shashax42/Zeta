@@ -1,7 +1,8 @@
-// 떡밥 회수기 content script
-// 흐름: 채팅 영역 찾기 → 새 메시지 읽기 → 떡밥 후보 감지 → 유저가 확정 → 오래 잠든 떡밥 알림 → "꺼내기"로 입력창에 문장 넣기
+// 떡밥 관제탑 content script
+// 흐름: 채팅 영역 찾기 → 새 메시지 읽기 → 떡밥·설정 후보 감지 → 유저가 확정
+//       → 🟡 잠든 떡밥 / 🔴 설정 충돌 의심 표시 → "꺼내기"로 입력창에 문장 넣기 → 📋 운영 리포트
 (function () {
-  const { detector, store } = window.Ddeokbap;
+  const { detector, store, report } = window.Ddeokbap;
   const SLEEP_AFTER = 20; // 이 턴 수 동안 다시 언급되지 않으면 "잠든 떡밥"
   const ROOT_ID = "ddeokbap-root";
 
@@ -10,6 +11,7 @@
   let teach = null;
   let teaching = false;
   let open = false;
+  let reportOpen = false;
 
   // ---------- 1. 채팅 영역 찾기 ----------
   // 제타의 클래스 이름은 빌드마다 바뀔 수 있어서 클래스에 기대지 않는다.
@@ -82,7 +84,11 @@
       if (state.msgs[i] === h) return;
 
       // 같은 자리의 메시지가 바뀌었다 = 리롤 또는 답변이 아직 스트리밍 중. 그 메시지에서 나온 "후보"만 지운다.
-      if (state.msgs[i] !== undefined) state.candidates = state.candidates.filter((c) => c.from !== i);
+      if (state.msgs[i] !== undefined) {
+        state.candidates = state.candidates.filter((c) => c.from !== i);
+        state.fcands = state.fcands.filter((c) => c.from !== i);
+        state.conflicts = state.conflicts.filter((c) => c.from !== i);
+      }
       state.msgs[i] = h;
       state.turn = Math.max(state.turn, i + 1);
       changed = true;
@@ -96,10 +102,36 @@
       for (const hk of state.hooks) {
         if (!hk.done && i > hk.from && detector.mentions(text, hk.keywords)) hk.last = Math.max(hk.last, i);
       }
+      // 📌 설정 후보: 이미 확정된 설정과 같은 대상이면 후보로 올리지 않는다 (반대 말이면 아래 충돌 검사가 잡는다)
+      for (const f of detector.detectFacts(text)) {
+        const key = detector.factKey(f);
+        const dup = [...state.facts, ...state.fcands].some((x) => detector.factKey(x) === key);
+        if (!dup) state.fcands.push({ ...f, who, from: i, id: `f${i}-${h}-${key}` });
+      }
+      // 🔴 확정된 설정과 반대되는 말이 나왔는지
+      for (const f of state.facts) checkConflict(f, i, text, who);
     });
 
     render();
     if (changed) await store.save(state);
+  }
+
+  // 같은 사람이 나중에 한 말만 본다. (내가 "길고양이 봤어"라고 한 건 캐릭터 설정과 무관)
+  function checkConflict(f, i, text, who) {
+    if (i <= f.from || who !== f.who) return;
+    if (state.conflicts.some((c) => c.factId === f.id && c.from === i)) return;
+    const c = detector.conflictOf(text, f);
+    if (c) state.conflicts.push({ ...c, factId: f.id, from: i, who, id: `c${f.id}-${i}` });
+  }
+
+  // 설정을 확정한 순간, 이미 화면에 있는 뒤쪽 메시지도 한 번 훑어 본다.
+  function checkConflictsOnScreen(f) {
+    const box = findChat();
+    if (!box) return;
+    [...box.children].filter((r) => !r.closest("#" + ROOT_ID)).forEach((row, i) => {
+      const text = (row.innerText || "").trim();
+      if (text.length >= 2) checkConflict(f, i, text, speakerOf(row, box));
+    });
   }
 
   // ---------- 3. 입력창에 문장 넣기 (전송은 유저가 직접) ----------
@@ -125,6 +157,20 @@
     : hk.type === "복선" ? `그러고 보니 전에 「${hk.quote}」라고 했잖아. 이제는 말해 줄 수 있어?`
     : `우리 전에 「${hk.quote}」라고 했던 거 기억나?`;
 
+  // 🔴 충돌 카드의 "꺼내기" 문장. f = 확정된 설정, c = 충돌한 말
+  const conflictLine = (f, c) => `어? 전에 '${f.quote.replace(/[.!?\s]+$/, "")}'라고 했잖아.`;
+
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch {}
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    shadow.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  }
+
   // ---------- 4. 패널 UI (Shadow DOM으로 제타 화면 스타일과 섞이지 않게) ----------
   let shadow;
   function mount() {
@@ -145,19 +191,25 @@
 
   function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
+  // 상태 표시: 🟢 살아 있음 / 🟡 잠듦 / 🔴 충돌 의심
+  const STATUS = { live: "🟢", sleep: "🟡", conflict: "🔴" };
+  const factLabel = (f) => (f.kind === "취향" ? `${f.target} · ${f.verb}` : `${f.kind} · ${f.value}`);
+  const reportOf = () => report.reportText(state, { sleepAfter: SLEEP_AFTER });
+
   function render() {
     if (!shadow || !state) return;
     const live = state.hooks.filter((h) => !h.done);
     const sleeping = live.filter((h) => state.turn - h.last >= SLEEP_AFTER);
     const done = state.hooks.filter((h) => h.done);
-    const fab = `<button class="fab ${sleeping.length ? "alert" : ""}" data-act="toggle">🎣<b>${live.length}</b>${sleeping.length ? `<i>💤${sleeping.length}</i>` : ""}</button>`;
+    const conflicts = state.conflicts;
+    const fab = `<button class="fab ${sleeping.length || conflicts.length ? "alert" : ""}" data-act="toggle">🎣<b>${live.length}</b>${sleeping.length ? `<i>💤${sleeping.length}</i>` : ""}${conflicts.length ? `<i class="red">🔴${conflicts.length}</i>` : ""}</button>`;
     if (!open) { shadow.querySelector(".wrap").innerHTML = fab; return; }
 
     const card = (x, kind) => {
       const gap = state.turn - (x.last ?? x.from);
       const zz = kind === "hook" && gap >= SLEEP_AFTER;
       return `<li class="card ${kind} ${zz ? "zz" : ""}">
-        <div class="meta">${x.emoji} ${x.type} · ${esc(x.who)} · ${x.from + 1}턴${kind === "hook" ? ` · ${zz ? `💤 ${gap}턴째 잠듦` : `마지막 언급 ${gap}턴 전`}` : ""}</div>
+        <div class="meta">${kind === "hook" ? `${zz ? STATUS.sleep : STATUS.live} ` : ""}${x.emoji} ${x.type} · ${esc(x.who)} · ${x.from + 1}턴${kind === "hook" ? ` · ${zz ? `💤 ${gap}턴째 잠듦` : `마지막 언급 ${gap}턴 전`}` : ""}</div>
         <div class="q">“${esc(x.quote)}”</div>
         <div class="btns">${
           kind === "cand" ? `<button data-act="confirm" data-id="${x.id}">떡밥 맞아요</button><button class="ghost" data-act="dismiss" data-id="${x.id}">아니에요</button>`
@@ -165,14 +217,42 @@
           : ""}</div></li>`;
     };
 
+    // 📌 설정 카드 (확정 fact / 후보 fcand) 와 🔴 충돌 카드
+    const factCard = (f, kind) => {
+      const red = kind === "fact" && conflicts.some((c) => c.factId === f.id);
+      return `<li class="card ${kind} ${red ? "red" : ""}">
+        <div class="meta">${kind === "fact" ? `${red ? STATUS.conflict : STATUS.live} ` : ""}📌 ${f.kind} · ${esc(f.who)} · ${f.from + 1}턴</div>
+        <div class="q"><b>${esc(factLabel(f))}</b> “${esc(f.quote)}”</div>
+        <div class="btns">${kind === "fcand"
+          ? `<button data-act="fconfirm" data-id="${f.id}">설정 맞아요</button><button class="ghost" data-act="fdismiss" data-id="${f.id}">아니에요</button>`
+          : `<button class="ghost" data-act="fdelete" data-id="${f.id}">지우기</button>`}</div></li>`;
+    };
+    const conflictCard = (c) => {
+      const f = state.facts.find((x) => x.id === c.factId);
+      if (!f) return "";
+      return `<li class="card conflict">
+        <div class="meta">${STATUS.conflict} 충돌 의심 · ${esc(c.who)} · ${c.from + 1}턴 · 📌 ${esc(factLabel(f))}</div>
+        <div class="q">“${esc(c.quote)}”</div>
+        <div class="was">전에: “${esc(f.quote)}”</div>
+        <div class="btns"><button data-act="cpull" data-id="${c.id}">꺼내기</button><button class="ghost" data-act="intended" data-id="${c.id}">의도된 변화예요</button></div></li>`;
+    };
+
     shadow.querySelector(".wrap").innerHTML = `${fab}
       <section class="panel">
-        <header><b>떡밥 회수기</b><span>${state.turn}턴째</span><button class="ghost sm" data-act="teach">${teaching ? "말풍선을 클릭하세요…" : "말풍선 학습"}</button></header>
+        <header><b>떡밥 관제탑</b><span>${state.turn}턴째</span><button class="ghost sm" data-act="report">📋 리포트</button><button class="ghost sm" data-act="teach">${teaching ? "말풍선을 클릭하세요…" : "말풍선 학습"}</button></header>
+        <p class="legend">${STATUS.live} 살아 있음 · ${STATUS.sleep} 잠듦 · ${STATUS.conflict} 충돌 의심</p>
         ${sleeping.length ? `<p class="banner">💤 잠든 떡밥 ${sleeping.length}개. ${SLEEP_AFTER}턴 넘게 아무도 꺼내지 않았어요.</p>` : ""}
+        ${conflicts.length ? `<p class="banner red">🔴 설정 충돌 의심 ${conflicts.length}개. 확정한 설정과 반대되는 말이 나왔어요.</p>` : ""}
+        ${reportOpen ? `<div class="report"><pre>${esc(reportOf())}</pre><div class="btns"><button data-act="copyReport">복사</button><button class="ghost" data-act="report">닫기</button></div></div>` : ""}
+        ${conflicts.length ? `<h4>🔴 충돌 의심 <small>${conflicts.length}</small><em>판단은 내가</em></h4><ul>${conflicts.map(conflictCard).join("")}</ul>` : ""}
         <h4>떡밥 노트 <small>${live.length}</small></h4>
         <ul>${live.sort((a, b) => a.last - b.last).map((h) => card(h, "hook")).join("") || `<li class="empty">확정한 떡밥이 아직 없어요.</li>`}</ul>
         <h4>떡밥 후보 <small>${state.candidates.length}</small><em>자동으로 찾고, 확정은 내가</em></h4>
         <ul>${state.candidates.slice(-8).reverse().map((c) => card(c, "cand")).join("") || `<li class="empty">대화가 이어지면 후보가 여기에 떠요.</li>`}</ul>
+        <h4>📌 설정 노트 <small>${state.facts.length}</small></h4>
+        <ul>${state.facts.map((f) => factCard(f, "fact")).join("") || `<li class="empty">확정한 설정이 아직 없어요.</li>`}</ul>
+        <h4>📌 설정 후보 <small>${state.fcands.length}</small><em>이미 정해진 사실</em></h4>
+        <ul>${state.fcands.slice(-8).reverse().map((f) => factCard(f, "fcand")).join("") || `<li class="empty">“나 ~ 좋아해”, “N살” 같은 말이 나오면 떠요.</li>`}</ul>
         ${done.length ? `<h4>회수 완료 <small>${done.length}</small></h4><ul>${done.slice(-5).map((d) => card(d, "done")).join("")}</ul>` : ""}
       </section>`;
   }
@@ -183,20 +263,57 @@
     const { act, id } = b.dataset;
     if (act === "toggle") { open = !open; return render(); }
     if (act === "teach") { teaching = true; return render(); }
+    if (act === "report") {
+      reportOpen = !reportOpen;
+      render();
+      if (reportOpen) toast((await copyText(reportOf())) ? "리포트를 클립보드에 복사했어요." : "복사하지 못했어요. 카드에서 직접 골라 주세요.");
+      return;
+    }
+    if (act === "copyReport") return toast((await copyText(reportOf())) ? "리포트를 클립보드에 복사했어요." : "복사하지 못했어요.");
+    // 🎣 떡밥
     if (act === "confirm") {
       const c = state.candidates.find((x) => x.id === id);
       state.candidates = state.candidates.filter((x) => x.id !== id);
-      if (c) state.hooks.push({ ...c, last: c.from, done: false });
+      if (c) state.hooks.push({ ...c, last: c.from, done: false, openedAt: Date.now() });
     }
     if (act === "dismiss") state.candidates = state.candidates.filter((x) => x.id !== id);
-    if (act === "done") state.hooks.forEach((h) => { if (h.id === id) h.done = true; });
+    if (act === "done") state.hooks.forEach((h) => { if (h.id === id) { h.done = true; h.doneAt = Date.now(); } });
     if (act === "pull") { const h = state.hooks.find((x) => x.id === id); if (h) insertIntoInput(pullLine(h)); }
+    // 📌 설정
+    if (act === "fconfirm") {
+      const f = state.fcands.find((x) => x.id === id);
+      state.fcands = state.fcands.filter((x) => x.id !== id);
+      if (f) { state.facts.push({ ...f, confirmedAt: Date.now() }); checkConflictsOnScreen(f); }
+    }
+    if (act === "fdismiss") state.fcands = state.fcands.filter((x) => x.id !== id);
+    if (act === "fdelete") {
+      state.facts = state.facts.filter((x) => x.id !== id);
+      state.conflicts = state.conflicts.filter((c) => c.factId !== id);
+    }
+    // 🔴 충돌
+    if (act === "cpull") {
+      const c = state.conflicts.find((x) => x.id === id);
+      const f = c && state.facts.find((x) => x.id === c.factId);
+      if (f) insertIntoInput(conflictLine(f, c));
+    }
+    if (act === "intended") {
+      // 의도된 변화: 충돌을 지우고, 설정을 새 말 기준으로 바꾼다.
+      const c = state.conflicts.find((x) => x.id === id);
+      const f = c && state.facts.find((x) => x.id === c.factId);
+      if (f) {
+        if (c.value) f.value = c.value;
+        else { f.pol = c.pol; f.verb = c.verb; }
+        Object.assign(f, { quote: c.quote, from: c.from, changedAt: Date.now() });
+        state.conflicts = state.conflicts.filter((x) => x.factId !== f.id);
+      }
+    }
     await store.save(state);
     render();
   }
 
   function toast(msg, copy) {
     if (copy && navigator.clipboard) navigator.clipboard.writeText(copy).catch(() => {});
+    shadow.querySelectorAll(".toast").forEach((old) => old.remove()); // 알림이 겹쳐 보이지 않게
     const t = document.createElement("div");
     t.className = "toast";
     t.textContent = msg;
@@ -239,7 +356,7 @@
   async function safeScan() {
     if (scanning) return;
     scanning = true;
-    try { await scan(); } catch (e) { console.warn("[떡밥 회수기]", e); } finally { scanning = false; }
+    try { await scan(); } catch (e) { console.warn("[떡밥 관제탑]", e); } finally { scanning = false; }
   }
   new MutationObserver(() => {
     clearTimeout(timer);

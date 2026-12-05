@@ -49,7 +49,105 @@
     return keywords.some((k) => k.length >= 2 && text.includes(k));
   }
 
-  const api = { detect, mentions, keywordsOf, RULES };
+  // ======================================================================
+  // 📌 설정 노트: "이미 정해진 사실"을 찾고, 나중에 반대되는 말이 나오면 🔴 충돌 의심으로 본다.
+  // ======================================================================
+
+  // 설정 감지 규칙. 취향 규칙은 동사(re)를 찾고, 대상은 동사 바로 앞 단어에서 뽑는다.
+  // 숫자 규칙은 값(value)을 정규식에서 바로 뽑는다. pol: "+" 가까워지는 쪽, "-" 멀어지는 쪽.
+  const FACT_RULES = [
+    { kind: "취향", pol: "+", verb: "좋아함", re: /좋아(?:해|하거든|하는데|한다|함)/ },
+    { kind: "취향", pol: "+", verb: "키움", re: /키(?:워|우고\s?있|운다|우는데|움)/ },
+    { kind: "취향", pol: "-", verb: "싫어함", re: /싫어(?:해|하거든|하는데|한다|함)?/ },
+    { kind: "취향", pol: "-", verb: "무서워함", re: /무서워(?:해|하거든|하는데|한다|함)?|무섭거든/ },
+    { kind: "취향", pol: "-", verb: "못 먹음", re: /못\s?먹(?:어|거든|는데|는다|음)/ },
+    { kind: "나이", re: /(?:^|\s)(?:나|난|나는|저|전|저는|내\s?나이는?|제\s?나이는?)\s?(?:올해\s?)?(\d{1,3})\s?살/, value: (m) => `${m[1]}살` },
+    { kind: "생일", re: /(?:^|\s)(?:내|제|나|난)\s?생일은?\s?(\d{1,2})\s?월\s?(\d{1,2})\s?일/, value: (m) => `${m[1]}월 ${m[2]}일` },
+  ];
+
+  // 충돌 판정 단서. 확정된 설정의 대상이 나온 구절에서 이 단서로 극성을 읽는다.
+  // 위에서부터 처음 맞는 것 하나만 쓰므로 "안 무서워" 같은 부정형을 먼저 둔다.
+  const POLARITY_CUES = [
+    { pol: "-", verb: "안 좋아함", re: /안\s?좋아|좋아하지\s?않/ },
+    { pol: "+", verb: "안 무서워함", re: /안\s?무서|무섭지\s?않|무서워하지\s?않/ },
+    { pol: "+", verb: "안 싫어함", re: /안\s?싫|싫지\s?않/ },
+    { pol: "-", verb: "무서워함", re: /무서워|무섭|무서운/ },
+    { pol: "-", verb: "싫어함", re: /싫어|싫다|질색/ },
+    { pol: "-", verb: "못 먹음", re: /못\s?먹|알레르기/ },
+    { pol: "+", verb: "키움", re: /키워|키우|우리\s?집|같이\s?살/ },
+    { pol: "+", verb: "좋아함", re: /좋아|귀엽|귀여워|사랑|최고|맛있/ },
+  ];
+
+  const FIRST_PERSON = /(?:^|[\s,])(?:나|난|나는|나도|저|전|저는|저도|내가|제가)(?=\s)/;
+  const SECOND_PERSON = /(?:^|[\s,])(?:너|넌|너는|너도|니가|네가|너네|너희|당신)(?=\s|$)/;
+  const ADVERBS = new Set(["진짜", "정말", "너무", "완전", "엄청", "좀", "많이", "제일", "가장", "사실", "되게", "아직", "아직도", "원래", "또", "다", "잘", "별로", "꽤", "특히", "요즘", "항상", "늘"]);
+  const PRONOUNS = new Set(["나", "난", "나는", "나도", "저", "전", "저는", "저도", "내가", "제가", "너", "넌", "너는", "너를", "널", "그거", "이거", "저거", "그게", "이게", "그건", "이건", "뭐", "걔", "얘", "그", "이", "우리"]);
+  const TARGET_JOSA = /(을|를|은|는|도|가|이랑|랑|만)$/;
+
+  const sentencesOf = (text) => text.split(/(?<=[.!?\n])/).map((s) => s.trim()).filter(Boolean);
+
+  // 동사 바로 앞 단어를 대상으로 뽑는다. 부사는 건너뛰고, "안"이 있으면 극성을 뒤집는다.
+  function targetBefore(sentence, idx) {
+    const toks = sentence.slice(0, idx).split(/[\s,]+/).filter(Boolean);
+    let neg = false;
+    while (toks.length) {
+      const w = toks.pop().replace(/[^가-힣A-Za-z0-9]/g, "");
+      if (!w) continue;
+      if (w === "안") { neg = !neg; continue; }
+      if (ADVERBS.has(w)) continue;
+      if (w === "거" || w === "것") { const prev = toks.pop(); return prev ? { target: `${prev} 거`, neg } : null; }
+      if (PRONOUNS.has(w)) return null;
+      const t = w.replace(TARGET_JOSA, "");
+      return t ? { target: t, neg } : null;
+    }
+    return null;
+  }
+
+  const factKey = (f) => (f.kind === "취향" ? `취향:${f.target}` : f.kind);
+
+  // 메시지 하나에서 설정 후보를 뽑는다. 질문(?)이나 "나"가 없는 취향 문장은 사실로 보지 않는다.
+  function detectFacts(text) {
+    const found = [];
+    for (const s of sentencesOf(text)) {
+      if (/\?\s*$/.test(s)) continue;
+      for (const rule of FACT_RULES) {
+        const m = rule.re.exec(s);
+        if (!m) continue;
+        let fact;
+        if (rule.value) {
+          fact = { kind: rule.kind, target: rule.kind, value: rule.value(m) };
+        } else {
+          const t = targetBefore(s, m.index);
+          if (!t || !FIRST_PERSON.test(s.slice(0, m.index)) || SECOND_PERSON.test(s)) continue;
+          const pol = t.neg ? (rule.pol === "+" ? "-" : "+") : rule.pol;
+          fact = { kind: rule.kind, target: t.target, pol, verb: t.neg ? `안 ${rule.verb}` : rule.verb };
+        }
+        fact.quote = s.slice(0, 80);
+        if (!found.some((f) => factKey(f) === factKey(fact))) found.push(fact);
+      }
+    }
+    return found;
+  }
+
+  // 확정된 설정(fact)과 반대되는 말이 text 안에 있는지. 있으면 { quote, pol, verb } 또는 { quote, value }.
+  function conflictOf(text, fact) {
+    if (fact.kind !== "취향") {
+      const other = detectFacts(text).find((f) => f.kind === fact.kind && f.value !== fact.value);
+      return other ? { quote: other.quote, value: other.value } : null;
+    }
+    for (const s of sentencesOf(text)) {
+      if (!s.includes(fact.target) || SECOND_PERSON.test(s)) continue;
+      // "고양이는 무서운데 강아지는 좋아" 처럼 한 문장에 두 대상이 있을 수 있어 구절 단위로 본다.
+      for (const clause of s.split(/(?:데|지만|,)\s/)) {
+        if (!clause.includes(fact.target)) continue;
+        const cue = POLARITY_CUES.find((c) => c.re.test(clause));
+        if (cue && cue.pol !== fact.pol) return { quote: s.slice(0, 80), pol: cue.pol, verb: cue.verb };
+      }
+    }
+    return null;
+  }
+
+  const api = { detect, mentions, keywordsOf, RULES, detectFacts, conflictOf, factKey, FACT_RULES, POLARITY_CUES };
   if (typeof module !== "undefined") module.exports = api;
   else root.Ddeokbap = Object.assign(root.Ddeokbap || {}, { detector: api });
 })(typeof window !== "undefined" ? window : globalThis);
